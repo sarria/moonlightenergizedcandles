@@ -14,36 +14,38 @@ function Page({ global, page}) {
 // It may be called again, on a serverless function, if
 // revalidation is enabled and a new request comes in
 export async function getStaticProps(context) {
-  try {
-    const res = await fetch(process.env.GRAPHQL + queryContent(context.params.slug))
-    const data = await res.json()
+  // IMPORTANT: a transient CMS failure (timeout, 5xx, GraphQL error) must NOT
+  // become a 404. With ISR, a returned `notFound` is cached by Vercel, so a
+  // single bad response used to leave the page 404 until the next deploy.
+  // Throwing instead makes Next keep serving the last good version.
+  const res = await fetch(process.env.GRAPHQL + queryContent(context.params.slug))
+  if (!res.ok) {
+    throw new Error(`CMS responded ${res.status} for slug "${context.params.slug}"`)
+  }
+  const data = await res.json()
+  if (data.errors?.length) {
+    throw new Error(`GraphQL errors for slug "${context.params.slug}": ${JSON.stringify(data.errors)}`)
+  }
 
-    // Ensure global options are safely retrieved
-    const global = data.data?.acfOptionsGlobalOptions?.global || null;
+  const global = data.data?.acfOptionsGlobalOptions?.global || null;
+  const page = data.data?.content?.edges?.[0]?.node || data.data?.product?.edges?.[0]?.node || null;
 
-    // Handle page data safely, setting it to null if no valid response
-    const page = data.data?.content?.edges?.[0]?.node || data.data?.product?.edges?.[0]?.node || null;
-
-    // If the page is still null, return a 404 (not found)
-    if (!page) {
-      return {
-        notFound: true, // This will trigger a 404 page
-      };
-    }
-
+  // Genuinely missing page: 404, but re-check periodically so a page that is
+  // created/published later starts working without a redeploy.
+  if (!page) {
     return {
-      props: {
-        global,
-        page,
-      },
-      revalidate: 30, // Regenerate every 30 seconds
-    };
-  } catch (error) {
-    console.error("Error fetching page data:", error);
-    return {
-      notFound: true, // Fail-safe, show 404 if there's an error
+      notFound: true,
+      revalidate: 30,
     };
   }
+
+  return {
+    props: {
+      global,
+      page,
+    },
+    revalidate: 30, // Regenerate every 30 seconds
+  };
 }
 
 
